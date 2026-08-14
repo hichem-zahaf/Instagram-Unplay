@@ -1,0 +1,57 @@
+{
+   "background": {
+      "service_worker": "ic-background.js"
+   },
+   "commands": {
+      "playback-speed-decrease": {
+         "description": "Decrease video playback speed",
+         "suggested_key": {
+            "default": "Alt+Down",
+            "mac": "Alt+Down"
+         }
+      },
+      "playback-speed-increase": {
+         "description": "Increase video playback speed",
+         "suggested_key": {
+            "default": "Alt+Up",
+            "mac": "Alt+Up"
+         }
+      },
+      "playback-speed-reset": {
+         "description": "Reset video playback speed to 1.0"
+      },
+      "volume-decrease": {
+         "description": "Decrease video volume",
+         "suggested_key": {
+            "default": "Ctrl+Down",
+            "mac": "Command+Down"
+         }
+      },
+      "volume-increase": {
+         "description": "Increase video volume",
+         "suggested_key": {
+            "default": "Ctrl+Up",
+            "mac": "Command+Up"
+         }
+      }
+   },
+   "content_scripts": [ {
+      "all_frames": true,
+      "css": [ "styles.css" ],
+      "js": [ "ic-util.js", "InstagramVideoControls.js", "ic-content-script-init.js" ],
+      "matches": [ "https://*.instagram.com/*" ]
+   } ],
+   "description": "Adds video playback controls to Instagram videos embedded in web pages (seek bar, volume, play/pause, download video button).",
+   "icons": {
+      "128": "icons/icon-128x128.png",
+      "16": "icons/icon-16x16.png",
+      "48": "icons/icon-48x48.png"
+   },
+   "manifest_version": 3,
+   "minimum_chrome_version": "88",
+   "name": "Instagram Unplay",
+   "options_page": "options.html",
+   "permissions": [ "storage" ],
+   "short_name": "IG Player",
+   "version": "1.34"
+}

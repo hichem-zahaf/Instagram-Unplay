@@ -1,0 +1,19 @@
+div.igp-raise-button {
+    bottom: 50px;
+}
+div.igp-fade-button {
+    opacity: 0.4;
+    transition: opacity 4s ease-out;
+}
+div.igp-fade-button:hover {
+    opacity: 1;
+    transition: opacity .05s ease-out;
+}
+
+
+
+/*todo we can prob remove the dynamic injection of this style, but need to test more.*/
+video[data-native-controls-i-set-joo-free][controls]::-webkit-media-controls { display: flex; }
+
+/*Maybe we'll hide the native play button sometimes in places where it no longer works well (like the home feed). not yet tho.*/
+video.igp-disable-native-play-button[controls]::-webkit-media-controls-play-button { visibility: hidden; }

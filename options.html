@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Instagram Player — Settings</title>
+    <meta charset="UTF-8">
+    <style>
+        :root {
+            --bg: #161513;
+            --panel: #1f1d1a;
+            --panel-raised: #262320;
+            --hairline: #38342e;
+            --text: #ece5d8;
+            --text-muted: #948a7c;
+            --text-dim: #6b6459;
+            --led-volume: #f3a73a;
+            --led-volume-dim: #6b5127;
+            --led-rate: #5fd9a0;
+            --led-rate-dim: #2c4c3d;
+            --warn-bg: #3a2712;
+            --warn-text: #f3a73a;
+            --radius: 10px;
+            --font-display: 'Space Grotesk', 'Avenir Next', 'Segoe UI', system-ui, sans-serif;
+            --font-body: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+            --font-mono: 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Courier New', monospace;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            padding: 3em 1.5em 5em;
+            background:
+                radial-gradient(ellipse 900px 500px at 50% -10%, #232019 0%, var(--bg) 60%);
+            color: var(--text);
+            font-family: var(--font-body);
+            font-size: 14px;
+        }
+
+        h1 {
+            font-family: var(--font-display);
+            font-weight: 500;
+            font-size: 1.7em;
+            margin: 0 0 0.15em;
+            letter-spacing: -0.01em;
+        }
+
+        h2 {
+            font-family: var(--font-display);
+            font-weight: 500;
+            font-size: 1.05em;
+            margin: 0;
+            letter-spacing: 0.02em;
+        }
+
+        a {
+            color: inherit;
+        }
+
+        .console {
+            max-width: 900px;
+            margin: 0 auto;
+            background: var(--panel);
+            border: 1px solid var(--hairline);
+            border-radius: 16px;
+            box-shadow:
+                0 40px 80px -30px rgba(0,0,0,0.6),
+                inset 0 1px 0 rgba(255,255,255,0.03);
+            overflow: hidden;
+        }
+
+        /* ---------- Brand plate ---------- */
+        .brandplate {
+            display: flex;
+            align-items: center;
+            gap: 1em;
+            padding: 1.8em 2em;
+            border-bottom: 1px solid var(--hairline);
+            background: linear-gradient(180deg, #221f1b 0%, var(--panel) 100%);
+        }
+
+        .led-dot {
+            flex: none;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background: radial-gradient(circle at 35% 30%, #ffe1a8, var(--led-volume) 55%, #8a5e18 100%);
+            box-shadow: 0 0 10px 2px rgba(243,167,58,0.55);
+        }
+
+        .model-tag {
+            margin: 0;
+            font-family: var(--font-mono);
+            font-size: 0.72em;
+            letter-spacing: 0.12em;
+            text-transform: uppercase;
+            color: var(--text-dim);
+        }
+
+        /* ---------- Notice strip ---------- */
+        .notice-strip {
+            margin: 1.5em 2em 0;
+            padding: 0.9em 1.1em;
+            background: var(--warn-bg);
+            border: 1px solid #5a3c17;
+            border-radius: 8px;
+            color: var(--warn-text);
+            font-size: 0.92em;
+            line-height: 1.5;
+        }
+
+        .notice-strip strong {
+            font-family: var(--font-display);
+            text-transform: uppercase;
+            font-size: 0.85em;
+            letter-spacing: 0.04em;
+        }
+
+        /* ---------- Status toast ---------- */
+        #status {
+            position: fixed;
+            top: 24px;
+            right: 24px;
+            width: auto;
+            padding: 0.7em 1.2em;
+            background: #1d3327;
+            border: 1px solid var(--led-rate-dim);
+            color: var(--led-rate);
+            font-family: var(--font-mono);
+            font-size: 0.82em;
+            letter-spacing: 0.03em;
+            border-radius: 8px;
+            box-shadow: 0 10px 30px -8px rgba(0,0,0,0.6);
+        }
+
+        .visible {
+            visibility: visible;
+            opacity: 1;
+            transition: opacity 0.05s linear;
+        }
+
+        .hidden {
+            visibility: hidden;
+            opacity: 0;
+            transition: visibility 0s 2s, opacity 2s linear;
+        }
+
+        /* ---------- Rack / modules ---------- */
+        .rack {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 1px;
+            background: var(--hairline);
+            margin-top: 1.5em;
+        }
+
+        @media (max-width: 760px) {
+            .rack {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .module {
+            background: var(--panel);
+            padding: 1.8em 2em 2.2em;
+            position: relative;
+        }
+
+        .module::before {
+            content: "";
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 3px;
+            background: var(--accent);
+            opacity: 0.85;
+        }
+
+        .module--volume {
+            --accent: var(--led-volume);
+            --accent-dim: var(--led-volume-dim);
+        }
+
+        .module--rate {
+            --accent: var(--led-rate);
+            --accent-dim: var(--led-rate-dim);
+        }
+
+        .module-header {
+            display: flex;
+            align-items: baseline;
+            gap: 0.6em;
+            margin-bottom: 1.4em;
+        }
+
+        .module-index {
+            font-family: var(--font-mono);
+            font-size: 0.72em;
+            letter-spacing: 0.1em;
+            color: var(--accent);
+            border: 1px solid var(--accent-dim);
+            padding: 0.15em 0.5em;
+            border-radius: 4px;
+        }
+
+        .control-block {
+            padding: 1em 0 1.3em;
+            border-bottom: 1px solid var(--hairline);
+        }
+
+        .control-block:last-child {
+            border-bottom: none;
+            padding-bottom: 0;
+        }
+
+        .control-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 1em;
+        }
+
+        .control-label {
+            font-family: var(--font-display);
+            font-size: 0.95em;
+            font-weight: 500;
+            color: var(--text);
+        }
+
+        .explanation {
+            margin: 0.7em 0 0;
+            color: var(--text-muted);
+            font-size: 0.87em;
+            line-height: 1.6;
+        }
+
+        .explanation p {
+            margin: 0 0 0.6em;
+        }
+
+        .explanation p:last-child {
+            margin-bottom: 0;
+        }
+
+        .explanation img {
+            width: 100%;
+            max-width: 260px;
+            border-radius: 6px;
+            border: 1px solid var(--hairline);
+            margin-top: 0.4em;
+        }
+
+        .explanation a {
+            color: var(--accent);
+            text-decoration: underline;
+            text-underline-offset: 2px;
+        }
+
+        /* ---------- Toggle switch ---------- */
+        .toggle {
+            position: relative;
+            display: inline-flex;
+            cursor: pointer;
+        }
+
+        .toggle input {
+            position: absolute;
+            opacity: 0;
+            width: 40px;
+            height: 22px;
+            margin: 0;
+            cursor: pointer;
+        }
+
+        .toggle-track {
+            width: 40px;
+            height: 22px;
+            border-radius: 999px;
+            background: var(--panel-raised);
+            border: 1px solid var(--hairline);
+            display: block;
+            position: relative;
+            transition: background 0.15s ease, border-color 0.15s ease;
+        }
+
+        .toggle-thumb {
+            position: absolute;
+            top: 2px;
+            left: 2px;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: var(--text-dim);
+            transition: transform 0.18s ease, background 0.18s ease;
+        }
+
+        .toggle:has(input:checked) .toggle-track {
+            background: var(--accent-dim);
+            border-color: var(--accent);
+        }
+
+        .toggle:has(input:checked) .toggle-thumb {
+            transform: translateX(18px);
+            background: var(--accent);
+            box-shadow: 0 0 8px 1px color-mix(in srgb, var(--accent) 60%, transparent);
+        }
+
+        .toggle:has(input:focus-visible) .toggle-track {
+            outline: 2px solid var(--accent);
+            outline-offset: 2px;
+        }
+
+        /* ---------- Numeric readout / stepper ---------- */
+        .readout {
+            display: inline-flex;
+            align-items: stretch;
+            background: #100f0d;
+            border: 1px solid var(--hairline);
+            border-radius: 6px;
+            overflow: hidden;
+        }
+
+        .readout input[type="number"] {
+            width: 4.2em;
+            padding: 0.45em 0.3em;
+            text-align: center;
+            font-family: var(--font-mono);
+            font-size: 0.95em;
+            color: var(--accent);
+            background: transparent;
+            border: none;
+            -moz-appearance: textfield;
+        }
+
+        .readout input[type="number"]::-webkit-outer-spin-button,
+        .readout input[type="number"]::-webkit-inner-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+
+        .readout input[type="number"]:focus {
+            outline: none;
+            background: rgba(255,255,255,0.03);
+        }
+
+        .stepper-btn {
+            width: 1.9em;
+            border: none;
+            background: var(--panel-raised);
+            color: var(--text-muted);
+            font-family: var(--font-mono);
+            font-size: 0.95em;
+            cursor: pointer;
+            transition: background 0.12s ease, color 0.12s ease;
+        }
+
+        .stepper-btn:hover {
+            background: var(--accent-dim);
+            color: var(--accent);
+        }
+
+        .stepper-btn:active {
+            filter: brightness(0.9);
+        }
+
+        .stepper-btn:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: -2px;
+        }
+
+        kbd {
+            display: inline-block;
+            margin: 0 .1em;
+            padding: .1em .5em;
+            font-family: var(--font-mono);
+            font-size: 11px;
+            color: var(--text);
+            background-color: var(--panel-raised);
+            border: 1px solid var(--hairline);
+            border-radius: 3px;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            * {
+                transition: none !important;
+            }
+        }
+    </style>
+</head>
+<body>
+
+<div class="console">
+
+    <header class="brandplate">
+        <!-- <span class="led-dot" aria-hidden="true"></span> -->
+        <div>
+            <h1>Instagram Player</h1>
+            <p class="model-tag">Extension configuration console</p>
+        </div>
+    </header>
+
+    <div class="notice-strip">
+        <strong>Note:</strong> The functionality to remember volume and playback speed is not currently working for most videos. It will be fixed in a future version.
+    </div>
+
+    <form>
+        <div id="status" class="hidden">Config Saved.</div>
+
+        <div class="rack">
+
+            <!-- ===== Volume module ===== -->
+            <section class="module module--volume">
+                <div class="module-header">
+                    <span class="module-index">CH. 1</span>
+                    <h2>Volume</h2>
+                </div>
+
+                <div class="control-block">
+                    <div class="control-row">
+                        <label class="control-label" for="rememberVolumeLevel">Remember volume level</label>
+                        <label class="toggle">
+                            <input type="checkbox" id="rememberVolumeLevel">
+                            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                        </label>
+                    </div>
+                    <div class="explanation">
+                        <p>If you enable this option, then when you change the volume of a video it
+                            will be remembered and used not only for videos you encounter in the future, but also for other videos
+                            currently in the same page (even if they're paused). You can adjust the volume either
+                            by using the control menu in the bottom-right corner of the video, or you can change it via
+                            a <a href="chrome://extensions/shortcuts" specialProto>hotkey / shortcut</a>.
+                        </p>
+                    </div>
+                </div>
+
+                <div class="control-block">
+                    <div class="control-row">
+                        <label class="control-label" for="volumeLevel">Current volume level</label>
+                        <div class="readout">
+                            <button type="button" class="stepper-btn" data-target="volumeLevel" data-dir="-1" aria-label="Decrease volume level">&minus;</button>
+                            <input type="number" id="volumeLevel" min="0" max="1" step="0.1" value="1">
+                            <button type="button" class="stepper-btn" data-target="volumeLevel" data-dir="1" aria-label="Increase volume level">+</button>
+                        </div>
+                    </div>
+                    <div class="explanation">
+                        <p>The range is 0 to 1 (100%).</p>
+                    </div>
+                </div>
+
+                <div class="control-block">
+                    <div class="control-row">
+                        <label class="control-label" for="volumeAdjustmentStepSize">Volume adjustment step size</label>
+                        <div class="readout">
+                            <button type="button" class="stepper-btn" data-target="volumeAdjustmentStepSize" data-dir="-1" aria-label="Decrease step size">&minus;</button>
+                            <input type="number" id="volumeAdjustmentStepSize" min="0.01" max="1" step="0.01" value="0.1">
+                            <button type="button" class="stepper-btn" data-target="volumeAdjustmentStepSize" data-dir="1" aria-label="Increase step size">+</button>
+                        </div>
+                    </div>
+                    <div class="explanation">
+                        <p>When you use hotkeys to adjust the volume up or down, this setting determines
+                            how much the volume will change each time you press the hotkey. Recommended value is 0.1 or 0.2.</p>
+                    </div>
+                </div>
+            </section>
+
+            <!-- ===== Playback rate module ===== -->
+            <section class="module module--rate">
+                <div class="module-header">
+                    <span class="module-index">CH. 2</span>
+                    <h2>Playback Rate</h2>
+                </div>
+
+                <div class="control-block">
+                    <div class="control-row">
+                        <label class="control-label" for="rememberPlaybackRate">Remember playback rate</label>
+                        <label class="toggle">
+                            <input type="checkbox" id="rememberPlaybackRate">
+                            <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                        </label>
+                    </div>
+                    <div class="explanation">
+                        <p>If you enable this option, then when you change the playback rate of a video it
+                            will be remembered and used not only for videos you encounter in the future, but also for other videos
+                            currently in the same page (even if they're paused). You can adjust the video playback speed either
+                            by using the control menu in the bottom-right corner of the video, or you can change it via
+                            a <a href="chrome://extensions/shortcuts" specialProto>hotkey / shortcut</a>.
+                        </p>
+                    </div>
+                </div>
+
+                <div class="control-block">
+                    <div class="control-row">
+                        <label class="control-label" for="playbackRate">Current playback rate</label>
+                        <div class="readout">
+                            <button type="button" class="stepper-btn" data-target="playbackRate" data-dir="-1" aria-label="Decrease playback rate">&minus;</button>
+                            <input type="number" id="playbackRate" min="0.001" max="64" step="0.1" value="1">
+                            <button type="button" class="stepper-btn" data-target="playbackRate" data-dir="1" aria-label="Increase playback rate">+</button>
+                        </div>
+                    </div>
+                    <div class="explanation">
+                        <p>Normal speed is 1.0. The Video Playback Rate range of 0.125 to 4.0 is recommended.</p>
+                        <p>Using values outside that range may not work at all, or you may not hear any audio.
+                            As of Nov 1st 2019, Chrome Version 80 seems to allow a range of 0.0625 to 16. The range that works may change in the future,
+                            and may change if you update hardware or drivers.</p>
+                    </div>
+                </div>
+
+                <div class="control-block">
+                    <div class="control-row">
+                        <label class="control-label" for="playbackRateAdjustmentStepSize">Playback rate step size</label>
+                        <div class="readout">
+                            <button type="button" class="stepper-btn" data-target="playbackRateAdjustmentStepSize" data-dir="-1" aria-label="Decrease step size">&minus;</button>
+                            <input type="number" id="playbackRateAdjustmentStepSize" min="0.001" max="8" step="0.125" value="0.125">
+                            <button type="button" class="stepper-btn" data-target="playbackRateAdjustmentStepSize" data-dir="1" aria-label="Increase step size">+</button>
+                        </div>
+                    </div>
+                    <div class="explanation">
+                        <p>When you use hotkeys to adjust the playback rate up or down, this setting determines
+                            how much the rate will change each time you press the hotkey. Recommended value is either
+                            0.125 or 0.25.</p>
+                        <p>Note: the native video playback rate GUI controls in the bottom-right corner of videos
+                            uses a step size of 0.25, so if your current speed happens to be a multiple of 0.25, then
+                            the native GUI will show a checkmark next to your speed, which gives you an easy way to see
+                            what the current speed actually is. But if you don't care about that,
+                            then feel free to use any step size you like. Example:</p>
+                        <p><img src="assets/screenshot.png" alt="Native playback speed menu showing on a random video"></p>
+                    </div>
+                </div>
+            </section>
+
+        </div>
+    </form>
+
+</div>
+
+<script src="options.js"></script>
+<script>
+    // Cosmetic steppers for the number inputs — dispatches native
+    // input/change events so options.js's existing listeners still fire.
+    document.querySelectorAll('.stepper-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var input = document.getElementById(btn.dataset.target);
+            if (!input) return;
+            var step = parseFloat(input.step) || 1;
+            var dir = parseFloat(btn.dataset.dir);
+            var value = parseFloat(input.value) || 0;
+            var next = value + (step * dir);
+
+            if (input.min !== '') next = Math.max(next, parseFloat(input.min));
+            if (input.max !== '') next = Math.min(next, parseFloat(input.max));
+
+            input.value = Math.round(next * 1000) / 1000;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+    });
+</script>
+</body>
+</html>
