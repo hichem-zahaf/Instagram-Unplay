@@ -425,9 +425,17 @@ function InstagramVideoControls() {
             return;
         }
         const label = formatPlaybackRate(video.playbackRate);
-        chip.textContent = label;
-        chip.title = `Playback speed ${label} — click to speed up, right-click to slow down`;
-        chip.setAttribute('aria-label', `Playback speed ${label}. Click to speed up, right-click to slow down.`);
+        if (chip.textContent !== label) {
+            chip.textContent = label;
+        }
+        const title = `Playback speed ${label} — click to speed up, right-click to slow down`;
+        if (chip.title !== title) {
+            chip.title = title;
+        }
+        const ariaLabel = `Playback speed ${label}. Click to speed up, right-click to slow down.`;
+        if (chip.getAttribute('aria-label') !== ariaLabel) {
+            chip.setAttribute('aria-label', ariaLabel);
+        }
     }
 
     /**
@@ -561,7 +569,6 @@ function InstagramVideoControls() {
             speedChipWatchedVideos.add(video);
             video.addEventListener('ratechange', () => updateSpeedChipLabel(speedChips.get(video), video));
         }
-        updateSpeedChipLabel(chip, video);
         return chip;
     }
 
@@ -592,6 +599,7 @@ function InstagramVideoControls() {
             }
             attachSpeedChipLayoutListeners();
         }
+        updateSpeedChipLabel(chip, video);
         positionSpeedChip(chip, video);
     }
 
