@@ -7,6 +7,7 @@ Works on the Instagram feed, reels, stories, and on Instagram videos embedded in
 ## Features
 
 - **Native video controls** (seek bar, volume, speed, PiP, fullscreen) on every Instagram video
+- **One-click speed chip** on each video: click to speed up, right-click or Shift+click to slow down, scroll over it to step
 - **Keyboard shortcuts** to adjust volume and playback speed from anywhere (see below)
 - **Remember volume and playback speed** across videos (optional, configurable)
 - **Options page** for all settings
@@ -35,6 +36,7 @@ Note: temporary add-ons are removed when Firefox restarts.
 1. Open any Instagram page with videos
 2. Hover the bottom of a video — the native controls appear
 3. Play/pause by clicking the center of the video (Instagram's own handler, so scrolling/autoplay behavior keeps working), or use the native play button
+4. Change the playback speed with the small speed chip in the video's top-left corner: click it to go to the next speed, right-click or Shift+click to go back, or scroll over it. The chip always shows the current rate.
 
 ### Default shortcuts
 
@@ -59,7 +61,8 @@ Instagram renders its videos as plain `<video>` elements but disables the native
 
 1. Re-enables `controls` on each `<video>` element and overrides the CSS rule Instagram uses to hide the native control bar
 2. Moves Instagram's overlays (play button, volume slider, caption block) up by 70px so the controls strip at the bottom stays clickable, and strips the paused-state scrim gradient so the video looks the same whether paused or playing
-3. Re-applies these adjustments continuously (every 200ms), because Instagram's React frontend re-renders the page and can undo them at any time
+3. Removes Instagram's dark play/pause disc behind the glyph and keeps only the glyph, centered on the video
+4. Re-applies these adjustments continuously (every 200ms), because Instagram's React frontend re-renders the page and can undo them at any time
 
 ## Known issues
 

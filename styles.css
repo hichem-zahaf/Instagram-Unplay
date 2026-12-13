@@ -17,3 +17,52 @@ video[data-native-controls-i-set-joo-free][controls]::-webkit-media-controls { d
 
 /*Maybe we'll hide the native play button sometimes in places where it no longer works well (like the home feed). not yet tho.*/
 video.igp-disable-native-play-button[controls]::-webkit-media-controls-play-button { visibility: hidden; }
+
+/* One-click playback-speed chip, added to the top-left corner of every video. */
+.igp-speed-chip {
+    position: fixed !important;
+    z-index: 2147483647;
+    /* The chip is appended to <body>; it must stay clickable even when it ends up inside (or
+       under) an ancestor that disables pointer events. */
+    pointer-events: auto !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    box-sizing: border-box !important;
+    width: auto !important;
+    min-width: 44px;
+    height: 26px;
+    margin: 0 !important;
+    right: auto !important;
+    bottom: auto !important;
+    padding: 0 9px !important;
+    border: 0 !important;
+    border-radius: 13px !important;
+    outline: none;
+    -webkit-appearance: none !important;
+    appearance: none !important;
+    background: rgba(0, 0, 0, 0.55) !important;
+    color: #fff !important;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    line-height: 1 !important;
+    letter-spacing: 0 !important;
+    text-align: center !important;
+    text-decoration: none !important;
+    white-space: nowrap;
+    cursor: pointer;
+    opacity: .75;
+    transition: opacity .15s ease, transform .15s ease !important;
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.igp-speed-chip:hover,
+.igp-speed-chip:focus-visible {
+    opacity: 1;
+    background: rgba(0, 0, 0, 0.8) !important;
+    transform: scale(1.06);
+}

@@ -11,11 +11,36 @@ function InstagramVideoControls() {
     // true after .init() was called.
     let initialized = false;
 
+    // The page keeps this content script alive after the extension is reloaded or updated, but
+    // every chrome.* call then throws "Extension context invalidated". Once that happens there
+    // is nothing left to save or listen to, so we stop the polling and the mutation observer.
+    let extensionContextInvalid = false;
+    let videoModificationIntervalId;
+    /** @type {MutationObserver?} */
+    let videoMutationObserver;
+
     const knownVideoElements = new Set();
 
     /** @type {Map<HTMLVideoElement, Element>} maps each video to its component root, so the
      *  bottom-strip scrubber can re-run on every poll without re-searching the dom. */
     const videoComponentRoots = new Map();
+
+    /** Presets the on-video speed chip cycles through. Kept in sync with Chrome's own menu. */
+    const PLAYBACK_RATE_PRESETS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+
+    /** @type {WeakMap<HTMLVideoElement, HTMLElement>} */
+    const speedChips = new WeakMap();
+
+    /** Videos that already have the ratechange listener which keeps their chip label in sync. */
+    const speedChipWatchedVideos = new WeakSet();
+
+    /** Videos that already have the play/pause listeners that keep the pause scrim from flashing. */
+    const playOverlayWatchedVideos = new WeakSet();
+    /** @type {WeakMap<HTMLVideoElement, number>} */
+    const playOverlayCleanupTimers = new WeakMap();
+
+    let speedChipLayoutListenersAttached = false;
+    let speedChipRepositionScheduled = false;
 
     /**
      * @param {Node?} contextNode
@@ -27,6 +52,70 @@ function InstagramVideoControls() {
 
     function now() {
         return new Date().getTime();
+    }
+
+    /**
+     * Chrome throws "Extension context invalidated" from chrome.* calls in a content script that
+     * outlived its extension (reload/update/uninstall). chrome.runtime.id becoming undefined is
+     * the cheap way to notice it before making a call.
+     *
+     * @return {boolean}
+     */
+    function isExtensionContextValid() {
+        try {
+            return !!(chrome && chrome.runtime && chrome.runtime.id);
+        } catch (ex) {
+            return false;
+        }
+    }
+
+    /**
+     * @param {*} ex
+     * @return {boolean}
+     */
+    function isExtensionContextInvalidatedError(ex) {
+        return /extension context invalidated/i.test(String((ex && ex.message) || ex || ''));
+    }
+
+    /**
+     * Called when this content script finds out its extension is gone. Stops the work that would
+     * otherwise keep running (and throwing) for the lifetime of the page.
+     */
+    function shutDownInvalidatedContext() {
+        if (extensionContextInvalid) {
+            return;
+        }
+        extensionContextInvalid = true;
+        if (videoModificationIntervalId) {
+            clearInterval(videoModificationIntervalId);
+            videoModificationIntervalId = undefined;
+        }
+        if (videoMutationObserver) {
+            videoMutationObserver.disconnect();
+            videoMutationObserver = undefined;
+        }
+        log('extension context invalidated - stopped polling and stopped watching the dom');
+    }
+
+    /**
+     * Runs a chrome.* call unless the extension context is already known to be dead. If Chrome
+     * rejects the call because the context was invalidated, shuts the content script down.
+     *
+     * @param {function(): void} fn
+     */
+    function withExtensionContext(fn) {
+        if (extensionContextInvalid) {
+            return;
+        }
+        try {
+            fn();
+        } catch (ex) {
+            if (isExtensionContextInvalidatedError(ex)) {
+                shutDownInvalidatedContext();
+                return;
+            }
+            throw ex;
+        }
     }
 
     function modifyVideo(video) {
@@ -64,8 +153,10 @@ function InstagramVideoControls() {
             util.recordEx('mve', modifyVideoElement)(componentRoot);
             util.recordEx('mowipc', modifyOverlayWithInstagramPlayControl)(componentRoot, video);
             videoComponentRoots.set(video, componentRoot);
+            watchPlayOverlayChanges(video);
             // Clear the bottom strip right away; the poll re-applies it after any react re-render.
             util.recordEx('cecncs', clearElementsCoveringNativeControlsStrip)(componentRoot, video);
+            util.recordEx('essc', ensureSpeedChip)(video);
         }
     }
 
@@ -297,6 +388,211 @@ function InstagramVideoControls() {
         getKnownVideoElements().forEach(video => {
             setPlaybackRateIfChanged(video, playbackRate);
         });
+    }
+
+    /**
+     * @param {number} playbackRate
+     * @return {string} e.g. "1×", "1.25×", "0.5×"
+     */
+    function formatPlaybackRate(playbackRate) {
+        return `${parseFloat(playbackRate.toFixed(3))}×`;
+    }
+
+    /**
+     * @param {number} playbackRate
+     * @param {number} direction 1 for faster, -1 for slower
+     * @return {number}
+     */
+    function nextPlaybackRate(playbackRate, direction) {
+        const presets = PLAYBACK_RATE_PRESETS;
+        const index = presets.findIndex(rate => Math.abs(rate - playbackRate) < 0.01);
+        if (index === -1) {
+            // A rate that is not one of the presets (e.g. one of the 12.5% hotkey steps): move on
+            // to the next preset in the direction of travel.
+            return direction > 0
+                ? presets.find(rate => rate > playbackRate + 0.01) || presets[presets.length - 1]
+                : presets.slice().reverse().find(rate => rate < playbackRate - 0.01) || presets[0];
+        }
+        return presets[(index + direction + presets.length) % presets.length];
+    }
+
+    /**
+     * @param {HTMLElement?} chip
+     * @param {HTMLVideoElement} video
+     */
+    function updateSpeedChipLabel(chip, video) {
+        if (!chip || !chip.isConnected) {
+            return;
+        }
+        const label = formatPlaybackRate(video.playbackRate);
+        chip.textContent = label;
+        chip.title = `Playback speed ${label} — click to speed up, right-click to slow down`;
+        chip.setAttribute('aria-label', `Playback speed ${label}. Click to speed up, right-click to slow down.`);
+    }
+
+    /**
+     * Changes the current video's rate, and the other videos in the tab too when the setting is
+     * remembered (the same behaviour as the keyboard shortcuts).
+     *
+     * @param {HTMLVideoElement} video
+     * @param {number} direction 1 for faster, -1 for slower
+     */
+    function changePlaybackRate(video, direction) {
+        const playbackRate = nextPlaybackRate(video.playbackRate, direction);
+        setPlaybackRateIfChanged(video, playbackRate);
+        updateSpeedChipLabel(speedChips.get(video), video);
+        if (config.rememberPlaybackRate) {
+            savePlaybackRate(playbackRate);
+            setPlaybackRateOfPreviouslySeenVideoElements(playbackRate);
+        }
+    }
+
+    /**
+     * True when an instagram dialog/viewer that does not contain this video covers the spot the
+     * chip would occupy, so the chip would float over the dialog instead of over its own video.
+     *
+     * @param {HTMLVideoElement} video
+     * @param {{left: number, top: number}} videoRect
+     * @param {Element[]} [dialogs]
+     * @return {boolean}
+     */
+    function isVideoBehindUnrelatedDialog(video, videoRect, dialogs) {
+        dialogs = dialogs || util.queryAll('[role="dialog"]');
+        const x = videoRect.left + 10;
+        const y = videoRect.top + 10;
+        return dialogs.some(dialog => {
+            if (dialog.contains(video)) {
+                return false;
+            }
+            const rect = dialog.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0
+                && rect.left <= x && rect.right >= x
+                && rect.top <= y && rect.bottom >= y;
+        });
+    }
+
+    /**
+     * The chip floats in the top layer (fixed, appended to <body>) so instagram's own overlays
+     * can never sit on top of it. That means its coordinates have to be recomputed whenever the
+     * page scrolls or resizes, not only on the 200ms poll.
+     *
+     * @param {HTMLElement} chip
+     * @param {HTMLVideoElement} video
+     * @param {Element[]} [dialogs]
+     */
+    function positionSpeedChip(chip, video, dialogs) {
+        if (!chip || !chip.isConnected) {
+            return;
+        }
+        const videoRect = video.getBoundingClientRect();
+        if (!videoRect.width || !videoRect.height
+            || videoRect.bottom <= 0 || videoRect.top >= window.innerHeight
+            || videoRect.right <= 0 || videoRect.left >= window.innerWidth
+            || isVideoBehindUnrelatedDialog(video, videoRect, dialogs)) {
+            chip.style.setProperty('display', 'none', 'important');
+            return;
+        }
+        chip.style.removeProperty('display');
+        // Story pages hide the video's overlay siblings; this chip is not one of them, but make
+        // sure a stale style from before a re-render can't keep it invisible.
+        chip.style.removeProperty('visibility');
+        const inset = 10;
+        // Stories have their own header in the top-left corner.
+        const topInset = isInstagramStoriesPage() ? 64 : inset;
+        chip.style.setProperty('position', 'fixed', 'important');
+        chip.style.setProperty('left', `${Math.round(videoRect.left + inset)}px`, 'important');
+        chip.style.setProperty('top', `${Math.round(videoRect.top + topInset)}px`, 'important');
+    }
+
+    function scheduleSpeedChipReposition() {
+        if (speedChipRepositionScheduled) {
+            return;
+        }
+        speedChipRepositionScheduled = true;
+        window.requestAnimationFrame(() => {
+            speedChipRepositionScheduled = false;
+            const dialogs = util.queryAll('[role="dialog"]');
+            videoComponentRoots.forEach((componentRoot, video) => {
+                positionSpeedChip(speedChips.get(video), video, dialogs);
+            });
+        });
+    }
+
+    function attachSpeedChipLayoutListeners() {
+        if (speedChipLayoutListenersAttached) {
+            return;
+        }
+        speedChipLayoutListenersAttached = true;
+        // Capture catches scrolling from window and from any inner scroll container.
+        document.addEventListener('scroll', scheduleSpeedChipReposition, {capture: true, passive: true});
+        window.addEventListener('resize', scheduleSpeedChipReposition);
+    }
+
+    /**
+     * @param {HTMLVideoElement} video
+     * @return {HTMLElement}
+     */
+    function createSpeedChip(video) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'igp-speed-chip';
+        // Instagram listens for clicks over the video to toggle playback; this control must not
+        // reach those handlers.
+        ['click', 'dblclick', 'mousedown', 'pointerdown', 'touchstart'].forEach(type => {
+            chip.addEventListener(type, evt => evt.stopPropagation());
+        });
+        chip.addEventListener('click', evt => {
+            evt.preventDefault();
+            changePlaybackRate(video, evt.shiftKey ? -1 : 1);
+        });
+        chip.addEventListener('contextmenu', evt => {
+            evt.preventDefault();
+            changePlaybackRate(video, -1);
+        });
+        // Scrolling while hovering the chip steps the speed too, without scrolling the feed.
+        chip.addEventListener('wheel', evt => {
+            if (!evt.deltaY) {
+                return;
+            }
+            evt.preventDefault();
+            changePlaybackRate(video, evt.deltaY < 0 ? 1 : -1);
+        }, {passive: false});
+        if (!speedChipWatchedVideos.has(video)) {
+            speedChipWatchedVideos.add(video);
+            video.addEventListener('ratechange', () => updateSpeedChipLabel(speedChips.get(video), video));
+        }
+        updateSpeedChipLabel(chip, video);
+        return chip;
+    }
+
+    /**
+     * Makes sure the one-click speed chip exists and sits in the video's corner. Runs on every
+     * poll because react re-renders can remove the chip and move the video around.
+     *
+     * @param {HTMLVideoElement} video
+     */
+    function ensureSpeedChip(video) {
+        let chip = speedChips.get(video);
+        if (!chip || !chip.isConnected) {
+            chip = createSpeedChip(video);
+            speedChips.set(video, chip);
+            // The chip lives outside instagram's DOM, in the top layer, so react re-renders
+            // cannot remove it and nothing instagram paints can cover it.
+            document.body.appendChild(chip);
+            // The popover top layer is above every stacking context on the page (including
+            // instagram's modal dialogs), so nothing can cover the chip. Older browsers simply
+            // fall back to the fixed positioning above.
+            if (typeof chip.showPopover === 'function') {
+                chip.setAttribute('popover', 'manual');
+                try {
+                    chip.showPopover();
+                } catch (ex) {
+                    log('could not put the speed chip in the top layer', ex);
+                }
+            }
+            attachSpeedChipLayoutListeners();
+        }
+        positionSpeedChip(chip, video);
     }
 
     /**
@@ -810,6 +1106,99 @@ function InstagramVideoControls() {
         log(`video height adjusted to ${videoHeightAdjustment}px`);
     }
 
+    /**
+     * @param {CSSStyleDeclaration} style
+     * @return {boolean}
+     */
+    function isGradientBackground(style) {
+        return /-gradient\(/.test(style.backgroundImage || '');
+    }
+
+    /**
+     * @param {CSSStyleDeclaration} style
+     * @return {boolean}
+     */
+    function hasVisibleBackground(style) {
+        if (style.backgroundImage && style.backgroundImage !== 'none') {
+            return true;
+        }
+        const match = (style.backgroundColor || '').match(/rgba?\(([^)]+)\)/);
+        if (match) {
+            const parts = match[1].split(',').map(part => parseFloat(part));
+            if (parts.length === 4 && parts[3] > 0.05) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Like hasVisibleBackground, but also counts fully opaque rgb() backgrounds, which the
+     * play/pause disc sometimes has. (hasVisibleBackground is left strict on purpose: the
+     * bottom-strip scrubber hides non-interactive elements that it reports a background for.)
+     *
+     * @param {CSSStyleDeclaration} style
+     * @return {boolean}
+     */
+    function hasBackgroundPaint(style) {
+        if (style.backgroundImage && style.backgroundImage !== 'none') {
+            return true;
+        }
+        const match = (style.backgroundColor || '').match(/rgba?\(([^)]+)\)/);
+        if (!match) {
+            return false;
+        }
+        const parts = match[1].split(',').map(part => parseFloat(part));
+        const alpha = parts.length === 4 ? parts[3] : 1;
+        return alpha > 0.05;
+    }
+
+    /**
+     * Percentages in border-radius resolve against each axis separately, which is exactly why
+     * border-radius: 50% turns into an ellipse on a non-square box.
+     *
+     * @param {string} value
+     * @param {number} referenceSize
+     * @return {number} radius in px
+     */
+    function radiusInPx(value, referenceSize) {
+        const trimmed = (value || '').trim();
+        const num = parseFloat(trimmed);
+        if (isNaN(num)) {
+            return 0;
+        }
+        return trimmed.endsWith('%') ? (num / 100) * referenceSize : num;
+    }
+
+    /**
+     * True when every corner's horizontal and vertical radius is about half of that side, i.e.
+     * the element was authored as a circle/disc (border-radius: 50%). A pill-shaped button (a
+     * fixed px radius on a wide box) does not match.
+     *
+     * @param {CSSStyleDeclaration} style
+     * @param {{width: number, height: number}} rect
+     * @return {boolean}
+     */
+    function isAuthoredAsCircle(style, rect) {
+        const corners = [
+            style.borderTopLeftRadius,
+            style.borderTopRightRadius,
+            style.borderBottomRightRadius,
+            style.borderBottomLeftRadius,
+        ];
+        return corners.every(value => {
+            const parts = (value || '').trim().split(/\s+/);
+            if (!parts[0]) {
+                return false;
+            }
+            // Chrome reports the used value ("45px 125px") for percentage radii, Firefox keeps
+            // the percentage - handle both.
+            const horizontal = radiusInPx(parts[0], rect.width);
+            const vertical = radiusInPx(parts[1] || parts[0], rect.height);
+            return horizontal >= rect.width * 0.45 && vertical >= rect.height * 0.45;
+        });
+    }
+
     function looksLikeCoversVideo(el, video) {
         const videoRect = video.getBoundingClientRect();
         function dimensionWithinXPercentOrAbsoluteValueOfEachOther(dimensionA, dimensionB, allowedRatio, absolutePixels) {
@@ -875,24 +1264,6 @@ function InstagramVideoControls() {
         function isInteractive(el) {
             return !!(el.querySelector('a, button, img, svg, video, textarea, input, [role="button"], [role="link"], [role="slider"]')
                 || (el.textContent || '').trim().length > 0);
-        }
-
-        function isGradientBackground(style) {
-            return /-gradient\(/.test(style.backgroundImage || '');
-        }
-
-        function hasVisibleBackground(style) {
-            if (style.backgroundImage && style.backgroundImage !== 'none') {
-                return true;
-            }
-            const match = (style.backgroundColor || '').match(/rgba?\(([^)]+)\)/);
-            if (match) {
-                const parts = match[1].split(',').map(part => parseFloat(part));
-                if (parts.length === 4 && parts[3] > 0.05) {
-                    return true;
-                }
-            }
-            return false;
         }
 
         // The overlays live inside the component root, but instagram sometimes places the bottom
@@ -970,8 +1341,14 @@ function InstagramVideoControls() {
                     el.style.setProperty('background-image', 'none');
                 }
 
-                // Raise overlays that sit on the controls strip.
-                if (overlapsStrip) {
+                // Raise overlays that sit on the controls strip. Small round controls are
+                // instagram's play/pause discs - stretching those is what turns the circle into
+                // an ellipse, so leave their size to fixPlayButtonDisc instead.
+                const isRoundControl = hasVisibleBackground(style)
+                    && isAuthoredAsCircle(style, elRect)
+                    && elRect.width <= videoRect.width * 0.6
+                    && elRect.height <= videoRect.height * 0.95;
+                if (overlapsStrip && !isRoundControl) {
                     if (style.bottom !== 'auto') {
                         el.style.setProperty('bottom', stripHeight + 'px');
                         // If the element is stretched (top+bottom both set) or nearly as tall as the
@@ -985,6 +1362,289 @@ function InstagramVideoControls() {
                     }
                 }
             });
+        });
+    }
+
+    /**
+     * Instagram paints a dark disc (or scrim) behind the paused-state play glyph. On a page
+     * we've touched it gets stretched into an odd shape, ends up off the video's centre, and its
+     * semi-transparent background dims the video and makes the paused and playing states look
+     * different. The native controls are the better fit here, so the painted background is
+     * removed and only the play/pause glyph is kept, centered on the video.
+     *
+     * The markup changes often and the aria-labels are localized, so the elements are found by
+     * what they render as (a painted box over the middle of the video, the glyph inside the
+     * labelled play control) instead of by hardcoded selectors. Runs on every poll, so react
+     * re-renders and window resizes can't bring the disc back or leave the glyph crooked.
+     *
+     * @param {Element} embedRootElem
+     * @param {HTMLVideoElement} video
+     */
+    function fixPlayButtonDisc(embedRootElem, video) {
+        const videoRect = video.getBoundingClientRect();
+        if (!videoRect.width || !videoRect.height) {
+            return;
+        }
+        // Off-screen videos in the feed get repaired once they scroll into view.
+        if (videoRect.bottom <= 0 || videoRect.top >= window.innerHeight) {
+            return;
+        }
+
+        // Keep the search scoped to the play overlay, so unrelated circles on the page (avatars,
+        // story rings, the mute button) are never touched. Elements inside the labelled play
+        // control are trusted ("strong"); the wrapper around it is not, and is only considered
+        // when it is painted, round, or sits over the middle of the video.
+        const strongCandidates = new Set();
+        const weakCandidates = new Set();
+        const seeds = util.queryAll('[aria-label="Press to play"], [aria-label="Pause"], [role="button"][aria-label="Play"]', embedRootElem);
+        if (seeds.length) {
+            seeds.forEach(seed => {
+                strongCandidates.add(seed);
+                util.queryAll('*', seed).forEach(el => strongCandidates.add(el));
+                // Instagram sometimes puts the disc in a wrapper next to the labelled button.
+                const wrapper = seed.parentElement;
+                if (wrapper && wrapper !== embedRootElem) {
+                    weakCandidates.add(wrapper);
+                    util.queryAll('*', wrapper).forEach(el => weakCandidates.add(el));
+                }
+            });
+        } else {
+            // Localized UI: fall back to buttons hovering over the middle of the video.
+            const videoCenterX = videoRect.left + videoRect.width / 2;
+            const videoCenterY = videoRect.top + videoRect.height / 2;
+            util.queryAll('[role="button"], button', embedRootElem).forEach(el => {
+                const rect = el.getBoundingClientRect();
+                if (Math.abs(rect.left + rect.width / 2 - videoCenterX) > videoRect.width * 0.25
+                    || Math.abs(rect.top + rect.height / 2 - videoCenterY) > videoRect.height * 0.25) {
+                    return;
+                }
+                strongCandidates.add(el);
+                util.queryAll('*', el).forEach(child => strongCandidates.add(child));
+            });
+        }
+
+        const videoCenterX = videoRect.left + videoRect.width / 2;
+        const videoCenterY = videoRect.top + videoRect.height / 2;
+
+        const discs = [];
+        const glyphs = [];
+
+        /**
+         * @param {Element} el
+         * @return {number} distance between the element's center and the video's center
+         */
+        function distanceFromVideoCenter(el) {
+            const rect = el.getBoundingClientRect();
+            return Math.hypot(rect.left + rect.width / 2 - videoCenterX, rect.top + rect.height / 2 - videoCenterY);
+        }
+
+        /**
+         * A painted box that belongs to the play/pause overlay: instagram's dark disc, or a scrim
+         * layer around it. Controls that live near the edges of the video (mute, follow, caption)
+         * are not part of it, so they are left alone.
+         *
+         * @param {Element} el
+         * @param {boolean} trustedInsidePlayControl
+         */
+        function considerDisc(el, trustedInsidePlayControl) {
+            if (!el || el.nodeType !== 1) {
+                return;
+            }
+            const rect = el.getBoundingClientRect();
+            if (rect.width < 24 || rect.height < 24
+                || rect.width > videoRect.width * 1.5 || rect.height > videoRect.height * 1.5) {
+                return;
+            }
+            // Only paint that sits on the video itself. Backgrounds of the post card or the story
+            // stage happen to be centred on the video too, and they must not be stripped.
+            const withinVideo = rect.left >= videoRect.left - 2 && rect.right <= videoRect.right + 2
+                && rect.top >= videoRect.top - 2 && rect.bottom <= videoRect.bottom + 2;
+            if (!withinVideo) {
+                return;
+            }
+            const style = window.getComputedStyle(el);
+            if (!hasBackgroundPaint(style)) {
+                return;
+            }
+            const nearVideoCenter = Math.abs(rect.left + rect.width / 2 - videoCenterX) <= videoRect.width * 0.25
+                && Math.abs(rect.top + rect.height / 2 - videoCenterY) <= videoRect.height * 0.25;
+            const carriesGlyph = trustedInsidePlayControl && !!el.querySelector('svg, img');
+            if (!nearVideoCenter && !carriesGlyph && !isAuthoredAsCircle(style, rect)) {
+                return;
+            }
+            discs.push(el);
+        }
+
+        /**
+         * @param {Element} el
+         */
+        function considerGlyph(el) {
+            if (el.nodeType !== 1 || !/^(svg|img)$/i.test(el.tagName)) {
+                return;
+            }
+            const rect = el.getBoundingClientRect();
+            if (rect.width < 12 || rect.height < 12
+                || rect.width > videoRect.width * 0.4 || rect.height > videoRect.height * 0.4) {
+                return;
+            }
+            glyphs.push(el);
+        }
+
+        strongCandidates.forEach(el => {
+            considerDisc(el, true);
+            considerGlyph(el);
+        });
+        weakCandidates.forEach(el => {
+            if (!strongCandidates.has(el)) {
+                considerDisc(el, false);
+                considerGlyph(el);
+            }
+        });
+
+        /**
+         * The block that left/top of an absolutely positioned element are resolved against.
+         *
+         * @param {Element} el
+         * @return {Element}
+         */
+        function containingBlockOf(el) {
+            let ancestor = el.parentElement;
+            while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
+                if (window.getComputedStyle(ancestor).position !== 'static') {
+                    return ancestor;
+                }
+                ancestor = ancestor.parentElement;
+            }
+            // Nothing positioned on the way up: absolute boxes resolve against the document body.
+            return document.body;
+        }
+
+        /**
+         * Places el at a given point of the video, keeping its current size. Both the element
+         * and its containing block are measured in viewport coordinates, so scrolling and
+         * resizing don't skew the result. Elements that are already square and centered are
+         * left untouched.
+         *
+         * @param {Element} el
+         * @param {number} centerX
+         * @param {number} centerY
+         * @return {boolean} false when the element has no positioned ancestor to resolve against
+         */
+        function placeAt(el, centerX, centerY) {
+            const style = window.getComputedStyle(el);
+            // Instagram often centers the overlay with transform: translate(-50%, -50%), and a
+            // leftover transform would move the box a second time after we place it.
+            if (style.transform && style.transform !== 'none') {
+                el.style.setProperty('transform', 'none', 'important');
+            }
+
+            const elRect = el.getBoundingClientRect();
+            const width = Math.round(elRect.width);
+            const height = Math.round(elRect.height);
+            const dx = centerX - (elRect.left + elRect.width / 2);
+            const dy = centerY - (elRect.top + elRect.height / 2);
+            const alreadyRight = Math.abs(elRect.width - elRect.height) <= 1
+                && Math.abs(dx) <= 4 && Math.abs(dy) <= 4;
+            if (alreadyRight) {
+                return true;
+            }
+
+            if (style.position !== 'absolute' && style.position !== 'fixed') {
+                // Keep the glyph in the layout and move it visually with relative offsets. Taking
+                // it out of the flow with position: absolute would collapse a parent whose size
+                // comes from the glyph, shrinking instagram's click target to nothing.
+                const currentLeft = parseFloat(el.style.left) || 0;
+                const currentTop = parseFloat(el.style.top) || 0;
+                el.style.setProperty('position', 'relative', 'important');
+                el.style.setProperty('left', `${Math.round(currentLeft + dx)}px`, 'important');
+                el.style.setProperty('top', `${Math.round(currentTop + dy)}px`, 'important');
+                el.style.setProperty('right', 'auto', 'important');
+                el.style.setProperty('bottom', 'auto', 'important');
+                el.style.setProperty('margin', '0', 'important');
+                return true;
+            }
+
+            const containingBlock = containingBlockOf(el);
+            if (!containingBlock) {
+                return false;
+            }
+            const containingRect = containingBlock.getBoundingClientRect();
+            // The containing block of an absolute box is its ancestor's padding box, and absolute
+            // children scroll with that ancestor's content.
+            const originX = containingRect.left + containingBlock.clientLeft - containingBlock.scrollLeft;
+            const originY = containingRect.top + containingBlock.clientTop - containingBlock.scrollTop;
+            el.style.setProperty('left', `${Math.round(centerX - originX - width / 2)}px`, 'important');
+            el.style.setProperty('top', `${Math.round(centerY - originY - height / 2)}px`, 'important');
+            el.style.setProperty('right', 'auto', 'important');
+            el.style.setProperty('bottom', 'auto', 'important');
+            el.style.setProperty('margin', '0', 'important');
+            return true;
+        }
+
+        // Instagram's dark disc/scrim is painted on the overlay box. Keep the box (it is the
+        // click target and it carries the glyph) but drop the paint, so the video looks the same
+        // whether it is paused or playing and no giant circle is left over the picture.
+        discs.forEach(disc => {
+            disc.style.setProperty('background-color', 'transparent', 'important');
+            disc.style.setProperty('background-image', 'none', 'important');
+            disc.style.setProperty('box-shadow', 'none', 'important');
+        });
+
+        // Put the play/pause glyph in the middle of the video. It is the only part of the
+        // overlay that should still be visible, and it must not drift into the corner of the
+        // (now invisible) disc when instagram re-renders or the window is resized.
+        const glyph = glyphs
+            .filter(candidate => {
+                const rect = candidate.getBoundingClientRect();
+                return rect.width > 0 && rect.height > 0;
+            })
+            .sort((a, b) => distanceFromVideoCenter(a) - distanceFromVideoCenter(b))[0];
+        if (glyph) {
+            placeAt(glyph, videoCenterX, videoCenterY);
+        }
+
+        if (discs.length || glyph) {
+            log('cleaned up the play button overlay', {discs: discs.length, glyph});
+        }
+    }
+
+    /**
+     * Instagram paints its paused-state scrim at the same moment the video pauses, while the
+     * poll would only strip it up to 200ms later - long enough for a dark flash. Re-run the
+     * overlay cleanup around every play/pause so the scrim is gone before it is ever painted.
+     *
+     * @param {HTMLVideoElement} video
+     */
+    function schedulePlayOverlayCleanup(video) {
+        const componentRoot = videoComponentRoots.get(video);
+        if (!componentRoot) {
+            return;
+        }
+        const run = () => {
+            if (document.body.contains(video) && document.body.contains(componentRoot)) {
+                util.recordEx('rcpb', fixPlayButtonDisc)(componentRoot, video);
+            }
+        };
+        // Right away (covers markup that is already there)...
+        run();
+        // ...and again after react has committed the pause overlay but before the browser paints
+        // it, which is what removes the flash.
+        window.requestAnimationFrame(run);
+        const previousTimer = playOverlayCleanupTimers.get(video);
+        previousTimer && clearTimeout(previousTimer);
+        playOverlayCleanupTimers.set(video, setTimeout(run, 120));
+    }
+
+    /**
+     * @param {HTMLVideoElement} video
+     */
+    function watchPlayOverlayChanges(video) {
+        if (playOverlayWatchedVideos.has(video)) {
+            return;
+        }
+        playOverlayWatchedVideos.add(video);
+        ['pointerdown', 'pointerup', 'click', 'pause', 'play', 'playing', 'seeking'].forEach(type => {
+            video.addEventListener(type, () => schedulePlayOverlayCleanup(video));
         });
     }
 
@@ -1064,6 +1724,11 @@ function InstagramVideoControls() {
     }
 
     function startVideoModificationPhase() {
+        if (!isExtensionContextValid()) {
+            // The extension was reloaded/updated; stop the poll instead of running forever.
+            shutDownInvalidatedContext();
+            return;
+        }
         ensureMutationObserverEnabled();
         // The first time this func is called, we scan the dom and try to find all video elements.
         // But we also setup a mutation observer which looks for new video elements, and the observer should
@@ -1081,9 +1746,17 @@ function InstagramVideoControls() {
             if (!document.body.contains(video) || !document.body.contains(componentRoot)) {
                 videoComponentRoots.delete(video);
                 knownVideoElements.delete(video);
+                const chip = speedChips.get(video);
+                chip && chip.remove();
+                speedChips.delete(video);
+                const cleanupTimer = playOverlayCleanupTimers.get(video);
+                cleanupTimer && clearTimeout(cleanupTimer);
+                playOverlayCleanupTimers.delete(video);
                 return;
             }
             util.recordEx('cecncs', clearElementsCoveringNativeControlsStrip)(componentRoot, video);
+            util.recordEx('rcpb', fixPlayButtonDisc)(componentRoot, video);
+            util.recordEx('essc', ensureSpeedChip)(video);
         });
     }
 
@@ -1125,8 +1798,8 @@ function InstagramVideoControls() {
             }
         }
 
-        const observer = new MutationObserver(util.recordEx('mo', callback));
-        observer.observe(document.body, {subtree: true, childList: true});
+        videoMutationObserver = new MutationObserver(util.recordEx('mo', callback));
+        videoMutationObserver.observe(document.body, {subtree: true, childList: true});
     }
 
     function isInstagramStoriesPage() {
@@ -1148,21 +1821,41 @@ function InstagramVideoControls() {
     }
 
     function getSavedConfig() {
-        return new Promise((resolve, reject) => {
-            const defaults = {
-                rememberVolumeLevel: true,
-                rememberPlaybackRate: true,
-                volumeLevel: 1,
-                playbackRate: 1,
-                volumeAdjustmentStepSize: 0.1,
-                playbackRateAdjustmentStepSize: 0.125,
-            };
-            chrome.storage.local.get(defaults, resolve);
+        const defaults = {
+            rememberVolumeLevel: true,
+            rememberPlaybackRate: true,
+            volumeLevel: 1,
+            playbackRate: 1,
+            volumeAdjustmentStepSize: 0.1,
+            playbackRateAdjustmentStepSize: 0.125,
+        };
+        if (extensionContextInvalid) {
+            return Promise.resolve(fixStringConfigKeys(defaults));
+        }
+        return new Promise(resolve => {
+            try {
+                chrome.storage.local.get(defaults, saved => {
+                    // Reading lastError prevents Chrome from logging it as unchecked.
+                    void (chrome.runtime && chrome.runtime.lastError);
+                    resolve(saved || defaults);
+                });
+            } catch (ex) {
+                if (!isExtensionContextInvalidatedError(ex)) {
+                    throw ex;
+                }
+                shutDownInvalidatedContext();
+                resolve(defaults);
+            }
         }).then(fixStringConfigKeys);
     }
 
     function saveUserConfig(config) {
-        chrome.storage.local.set(config, () => {});
+        withExtensionContext(() => {
+            chrome.storage.local.set(config, () => {
+                // Reading lastError prevents Chrome from logging it as unchecked.
+                void (chrome.runtime && chrome.runtime.lastError);
+            });
+        });
     }
 
     const log = showLog ? console.log : () => {};
@@ -1228,7 +1921,7 @@ function InstagramVideoControls() {
             }, intervalMillis);
         }
 
-        chrome.storage.onChanged.addListener(configChange => {
+        withExtensionContext(() => chrome.storage.onChanged.addListener(configChange => {
             log('storage.onChanged', dtFmt(), configChange);
             const start = new Date().getTime();
             const shouldUpdateVolume = 'volumeLevel' in configChange;
@@ -1253,16 +1946,24 @@ function InstagramVideoControls() {
                     }
                 }, 25, 500);
             });
-        });
+        }));
     }
 
     this.init = util.recordEx('init', function init() {
+        if (!isExtensionContextValid()) {
+            // The extension was reloaded/updated before this content script could start.
+            shutDownInvalidatedContext();
+            return;
+        }
         // We must load the config before we initialize the extension.
         getSavedConfig().then(newConfig => {
+            if (extensionContextInvalid) {
+                return;
+            }
             config = newConfig;
             attachPageVisibilityListener();
             startVideoModificationPhase();
-            setInterval(startVideoModificationPhase, 200);
+            videoModificationIntervalId = setInterval(startVideoModificationPhase, 200);
             redefineWebkitMediaControlHidingCssRule();
             setupStorageChangeListener(this);
             initialized = true;
